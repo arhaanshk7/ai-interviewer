@@ -10,6 +10,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@google/genai": "^2.31.0",
+    "@interviewflowai/talking-avatar": "^0.1.3",
     "@tailwindcss/vite": "^4.3.2",
     "axios": "^1.18.1",
     "framer-motion": "^12.42.2",
@@ -17,7 +19,6 @@
     "react-dom": "^19.2.7",
     "react-icons": "^5.7.0",
     "react-router-dom": "^7.18.1",
-    "simli-client": "^3.0.2",
     "tailwindcss": "^4.3.2"
   },
   "devDependencies": {

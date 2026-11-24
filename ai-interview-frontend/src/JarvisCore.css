@@ -1,0 +1,311 @@
+.jarvis-core {
+  --jarvis-cyan: #22d3ee;
+  --jarvis-blue: #3b82f6;
+  --jarvis-ice: #a5f3fc;
+
+  position: relative;
+  width: 100%;
+  max-width: clamp(220px, 66vw, 340px);
+  aspect-ratio: 1 / 1;
+  margin: 0 auto;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  user-select: none;
+  pointer-events: none;
+}
+
+.jarvis-core *,
+.jarvis-core *::before,
+.jarvis-core *::after {
+  box-sizing: border-box;
+}
+
+.jarvis-halo,
+.jarvis-ticks,
+.jarvis-ring,
+.jarvis-wave,
+.jarvis-orb {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.jarvis-halo {
+  inset: 10%;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(34, 211, 238, 0.32) 0%,
+    rgba(37, 99, 235, 0.16) 38%,
+    transparent 68%
+  );
+  filter: blur(18px);
+  opacity: 0.55;
+  animation: jarvis-breathe 5.5s ease-in-out infinite;
+  transition: opacity 0.5s ease, transform 0.5s ease;
+  z-index: 0;
+}
+
+.is-speaking .jarvis-halo {
+  opacity: 1;
+  transform: scale(1.06);
+  animation-duration: 2.4s;
+}
+
+.jarvis-ticks {
+  inset: 1.5%;
+  background: repeating-conic-gradient(
+    from 0deg,
+    rgba(103, 232, 249, 0.65) 0deg 0.5deg,
+    transparent 0.5deg 5deg
+  );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 7px),
+    #000 calc(100% - 5px)
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 7px),
+    #000 calc(100% - 5px)
+  );
+  opacity: 0.22;
+  animation: jarvis-spin 120s linear infinite;
+  animation-play-state: paused;
+  transition: opacity 0.6s ease;
+  z-index: 1;
+}
+
+.is-speaking .jarvis-ticks {
+  opacity: 0.5;
+  animation-duration: 45s;
+  animation-play-state: running;
+}
+
+.jarvis-ring {
+  border: 1px solid rgba(34, 211, 238, 0.08);
+  background: conic-gradient(
+    from var(--from, 0deg),
+    transparent 0deg,
+    transparent 210deg,
+    rgba(34, 211, 238, 0.12) 250deg,
+    rgba(34, 211, 238, 0.85) 300deg,
+    rgba(165, 243, 252, 0.95) 318deg,
+    transparent 338deg
+  );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 3px),
+    #000 calc(100% - 1.5px)
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 3px),
+    #000 calc(100% - 1.5px)
+  );
+  opacity: 0.4;
+  animation: jarvis-spin 18s linear infinite;
+  animation-play-state: paused;
+  transition: opacity 0.6s ease;
+  z-index: 2;
+}
+
+.is-speaking .jarvis-ring {
+  opacity: 1;
+  animation-play-state: running;
+}
+
+.ring-1 {
+  inset: 3%;
+  --from: 0deg;
+  animation-duration: 24s;
+}
+
+.ring-2 {
+  inset: 11%;
+  --from: 120deg;
+  opacity: 0.3;
+  animation-duration: 14s;
+  animation-direction: reverse;
+}
+
+.ring-3 {
+  inset: 19%;
+  --from: 240deg;
+  animation-duration: 10s;
+}
+
+.ring-4 {
+  inset: 27%;
+  --from: 60deg;
+  opacity: 0.32;
+  animation-duration: 30s;
+  animation-direction: reverse;
+}
+
+.jarvis-wave {
+  inset: 35%;
+  border: 1px solid rgba(34, 211, 238, 0.55);
+  box-shadow: 0 0 18px rgba(34, 211, 238, 0.25);
+  opacity: 0;
+  z-index: 3;
+}
+
+.is-speaking .jarvis-wave {
+  animation: jarvis-wave 3s ease-out infinite;
+}
+
+.wave-2 {
+  animation-delay: 1s;
+}
+
+.wave-3 {
+  animation-delay: 2s;
+}
+
+.jarvis-orb {
+  inset: 35%;
+  background: radial-gradient(
+    circle at 36% 30%,
+    #f0fdff 0%,
+    #bae6fd 12%,
+    #67e8f9 30%,
+    #22d3ee 48%,
+    #1d4ed8 76%,
+    #0b1e4d 100%
+  );
+  box-shadow:
+    0 0 22px rgba(34, 211, 238, 0.65),
+    0 0 55px rgba(37, 99, 235, 0.45),
+    inset 0 0 22px rgba(255, 255, 255, 0.28);
+  animation: jarvis-breathe 4.5s ease-in-out infinite;
+  transition: box-shadow 0.5s ease, filter 0.5s ease, transform 0.5s ease;
+  z-index: 5;
+}
+
+.is-speaking .jarvis-orb {
+  filter: brightness(1.18) saturate(1.1);
+  box-shadow:
+    0 0 30px rgba(34, 211, 238, 0.95),
+    0 0 80px rgba(37, 99, 235, 0.75),
+    0 0 150px rgba(14, 165, 233, 0.4),
+    inset 0 0 26px rgba(255, 255, 255, 0.45);
+  animation-duration: 2.2s;
+}
+
+.jarvis-orb::before {
+  content: "";
+  position: absolute;
+  inset: 12%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 34% 28%,
+    rgba(255, 255, 255, 0.9),
+    rgba(255, 255, 255, 0.15) 40%,
+    transparent 62%
+  );
+  opacity: 0.75;
+}
+
+.jarvis-orb::after {
+  content: "";
+  position: absolute;
+  inset: -28%;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(34, 211, 238, 0.25), transparent 66%);
+  filter: blur(8px);
+  z-index: -1;
+}
+
+.jarvis-status {
+  position: absolute;
+  bottom: 2%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(4, 12, 24, 0.65);
+  border: 1px solid rgba(34, 211, 238, 0.18);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 9px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: rgba(125, 211, 252, 0.7);
+  white-space: nowrap;
+  z-index: 6;
+  transition: color 0.4s ease, border-color 0.4s ease, box-shadow 0.4s ease;
+}
+
+.jarvis-status::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
+  transition: background 0.4s ease;
+}
+
+.is-speaking .jarvis-status {
+  color: #a5f3fc;
+  border-color: rgba(34, 211, 238, 0.45);
+  box-shadow: 0 0 18px rgba(34, 211, 238, 0.18);
+}
+
+.is-speaking .jarvis-status::before {
+  background: #22d3ee;
+  animation: jarvis-blink 1.1s ease-in-out infinite;
+}
+
+@keyframes jarvis-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes jarvis-breathe {
+  0%,
+  100% {
+    transform: scale(0.98);
+  }
+  50% {
+    transform: scale(1.04);
+  }
+}
+
+@keyframes jarvis-wave {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.55;
+  }
+  70% {
+    opacity: 0.12;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+@keyframes jarvis-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jarvis-halo,
+  .jarvis-ticks,
+  .jarvis-ring,
+  .jarvis-wave,
+  .jarvis-orb,
+  .jarvis-status::before {
+    animation: none !important;
+  }
+}

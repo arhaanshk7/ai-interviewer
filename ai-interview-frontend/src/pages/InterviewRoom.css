@@ -1,0 +1,28 @@
+.interview-room {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  color: #e2f5ff;
+  background:
+    radial-gradient(circle at 50% 38%, rgba(34, 211, 238, 0.12), transparent 34%),
+    radial-gradient(circle at 50% 108%, rgba(37, 99, 235, 0.14), transparent 55%),
+    linear-gradient(160deg, #050914 0%, #08101f 55%, #0b1424 100%);
+}
+
+.interview-room .jarvis-core {
+  max-width: min(clamp(220px, 66vw, 340px), 34vh);
+}
+
+.interview-room::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(34, 211, 238, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.045) 1px, transparent 1px);
+  background-size: 48px 48px;
+  -webkit-mask-image: radial-gradient(circle at 50% 45%, #000 0%, transparent 62%);
+  mask-image: radial-gradient(circle at 50% 45%, #000 0%, transparent 62%);
+  pointer-events: none;
+  z-index: 0;
+}

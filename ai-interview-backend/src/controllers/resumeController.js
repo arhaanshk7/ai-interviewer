@@ -1,5 +1,4 @@
 
-const Resume = require("../models/Resume");
 const groq = require("../config/groq");
 const fs = require("fs/promises");
 const pdf = require("pdf-parse");
@@ -79,13 +78,6 @@ Do not include markdown or additional text.
 
     // Convert the JSON text into a JavaScript object
     const analysis = JSON.parse(response.output_text);
-
-    // Save the resume and its analysis
-    await Resume.create({
-      userId: req.user._id,
-      extractedResumeText: resumeText,
-      analysis,
-    });
 
     // Return the analysis to the frontend
     return res.json({ analysis });

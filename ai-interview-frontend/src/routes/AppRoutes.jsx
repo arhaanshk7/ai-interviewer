@@ -11,11 +11,9 @@ import NotFound from "../pages/NotFound";
 import ProtectedRoute from "../components/common/ProtectedRoute";
 import Overview from "../components/dashboard/Overview";
 import Resume from "../pages/Resume";
-import History from "../pages/History";
 import Interview from "../pages/Interview";
 import InterviewRoom from "../pages/InterviewRoom";
 import Layout from "../components/layout/Layout";
-import InterviewDetail from "../pages/InterviewDetail";
 
 function AppRoutes() {
   return (
@@ -48,10 +46,8 @@ function AppRoutes() {
           <Route index element={<Overview />} />
           <Route path="profile" element={<Profile />} />
           <Route path="result" element={<Result />} />
-          <Route path="history" element={<History />} />
           <Route path="resume" element={<Resume />} />
           <Route path="interview" element={<Interview />} />
-          <Route path="history/:id" element={<InterviewDetail />} />
 
         </Route>
 

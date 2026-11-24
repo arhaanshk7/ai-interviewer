@@ -5,7 +5,6 @@ import {
   FaUser,
   FaEnvelope,
   FaLock,
-  FaGoogle,
 } from "react-icons/fa";
 import { useNavigate } from "react-router-dom";
 import { useContext } from "react";

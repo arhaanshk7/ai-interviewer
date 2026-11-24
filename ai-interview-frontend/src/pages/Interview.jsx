@@ -17,6 +17,8 @@ const ROLES = [
 function Interview() {
   const [file, setFile] = useState(null);
   const [role, setRole] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
   const navigate = useNavigate();
 
   const fileInputRef = useRef(null);
@@ -28,15 +30,44 @@ function Interview() {
     }
   };
 
-  const handleStartInterview = () => {
-    if (!file || !role) return;
+  const handleStartInterview = async () => {
+    if (!file || !role || loading) return;
 
-    navigate("/ai-interview/room", {
-      state: {
-        role,
-        resume: file,
-      },
-    });
+    setError("");
+    setLoading(true);
+
+    const formData = new FormData();
+    formData.append("resume", file);
+    formData.append("role", role);
+
+    try {
+      const response = await fetch(
+        "http://localhost:8000/interview/prepare",
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
+
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "Could not prepare the interview.");
+      }
+
+      const data = await response.json();
+
+      navigate("/ai-interview/room", {
+        state: {
+          sessionId: data.sessionId,
+          sessionToken: data.sessionToken,
+          role: data.role,
+        },
+      });
+    } catch (err) {
+      setError(err.message || "Could not start the interview.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -117,12 +148,18 @@ function Interview() {
           </div>
 
           {/* Start Button */}
+          {error && (
+            <div className="rounded-lg border border-red-300 bg-red-50 p-4 text-sm font-medium text-red-700">
+              {error}
+            </div>
+          )}
+
           <button
             onClick={handleStartInterview}
-            disabled={!file || !role}
+            disabled={!file || !role || loading}
             className="w-full bg-purple-600 hover:bg-purple-700 text-white py-4 rounded-xl transition duration-300 font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            Start Interview
+            {loading ? "Preparing Interview..." : "Start Interview"}
           </button>
 
         </div>

@@ -3,7 +3,6 @@ const cors = require("cors");
 
 const authRoutes = require("./routes/auth");
 const resumeRoutes = require("./routes/resume");
-const historyRoutes = require("./routes/history");
 
 const app = express();
 
@@ -20,8 +19,6 @@ app.use(express.urlencoded({
 app.use("/", authRoutes);
 
 app.use("/resume", resumeRoutes);
-
-app.use("/interviews", historyRoutes);
 
 // Error handler
 

@@ -6,37 +6,28 @@ function TopNavbar() {
 
   const { user } = useContext(AuthContext);
 
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(
+    () => sessionStorage.getItem("successMessage") || ""
+  );
 
 
   useEffect(() => {
 
-    const savedMessage = sessionStorage.getItem(
+    if (!message) return;
+
+    sessionStorage.removeItem(
       "successMessage"
     );
 
+    const timer = setTimeout(() => {
 
-    if(savedMessage){
+      setMessage("");
 
-      setMessage(savedMessage);
+    }, 5000);
 
+    return () => clearTimeout(timer);
 
-      sessionStorage.removeItem(
-        "successMessage"
-      );
-
-
-      setTimeout(()=>{
-
-        setMessage("");
-
-      },5000);
-
-
-    }
-
-
-  }, []);
+  }, [message]);
 
 
 

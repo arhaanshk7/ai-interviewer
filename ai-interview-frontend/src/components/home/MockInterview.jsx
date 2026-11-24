@@ -3,7 +3,6 @@ import {
   FaRobot,
   FaUser,
   FaMicrophone,
-  FaChartLine,
   FaCheckCircle
 } from "react-icons/fa";
 

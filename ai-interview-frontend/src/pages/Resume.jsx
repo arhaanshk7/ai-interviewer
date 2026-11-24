@@ -4,31 +4,27 @@ import { useNavigate } from "react-router-dom";
 
 function Resume() {
 
-  const [warning, setWarning] = useState("");
+  const [warning, setWarning] = useState(
+      () => sessionStorage.getItem("warningMessage") || ""
+  );
 
   useEffect(() => {
 
-      const message = sessionStorage.getItem(
+      if (!warning) return;
+
+      sessionStorage.removeItem(
           "warningMessage"
       );
 
-      if(message){
+      const timer = setTimeout(() => {
 
-          setWarning(message);
+          setWarning("");
 
-          sessionStorage.removeItem(
-              "warningMessage"
-          );
+      }, 5000);
 
-          setTimeout(()=>{
+      return () => clearTimeout(timer);
 
-              setWarning("");
-
-          },5000);
-
-      }
-
-  },[]);
+  }, [warning]);
 
   const [file, setFile] = useState(null);
   const [role, setRole] = useState("");

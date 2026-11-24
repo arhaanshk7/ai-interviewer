@@ -1,6 +1,6 @@
 function ScoreCard({ title, score, color,bgColor }) {
 
-  let status = "";
+  let status;
 
   if (score >= 90) {
     status = "Excellent";
