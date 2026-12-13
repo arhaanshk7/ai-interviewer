@@ -141,7 +141,7 @@ async def prepare_interview(
 
         token = client.auth_tokens.create(
             config=types.CreateAuthTokenConfig(
-                uses=5,
+                uses=50,
                 expire_time=now + timedelta(minutes=30),
                 new_session_expire_time=now + timedelta(minutes=30),
             )
