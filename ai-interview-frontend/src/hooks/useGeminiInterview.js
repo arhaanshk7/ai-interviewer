@@ -1,9 +1,3 @@
-// The interview "brain": connects to Gemini Live, streams audio, and runs the
-// 10-question flow. The UI just reads the values returned here.
-//
-// Audio + voice detection is fully delegated to Gemini's native VAD. We never
-// mute the mic or guess speech from raw volume, so a real answer is never lost.
-
 import { useEffect, useRef, useState } from "react";
 import { GoogleGenAI } from "@google/genai";
 import {
@@ -28,7 +22,6 @@ import {
   closeAudio,
 } from "../lib/audio";
 
-// Tools Gemini calls so we can count questions and end the interview.
 const TOOLS = {
   functionDeclarations: [
     {
@@ -60,7 +53,6 @@ const TOOLS = {
   ],
 };
 
-// The interviewer's persona and rules.
 function buildInstruction(role, resume) {
   return `You are a professional human technical interviewer conducting a live voice interview.
 Job role: ${role}
@@ -75,11 +67,11 @@ Rules:
 - Ask only ONE question per turn.
 - If the candidate asks you to repeat, repeat the same question exactly. Do not call record_question.
 - After each answer, briefly evaluate it: "correct", "partially correct", or "not correct" with one short reason. No numeric scores.
+- Whenever you call record_question, you MUST immediately speak the evaluation and that exact question out loud in the very same turn—never end a turn silently after calling record_question.
 - If the candidate is silent, the app sends you a silence notice. Do not call it wrong; say you are moving on and ask a NEW question.
 - After question 10 is answered, evaluate it, give a short closing statement ending with "This concludes our interview.", then call end_interview.`;
 }
 
-// Guidance we hand back after recording a question.
 function questionGuidance(number, category, afterSilence) {
   if (number === TOTAL_QUESTIONS) {
     return `This is question ${number} of ${TOTAL_QUESTIONS}. Ask it now. After the answer, briefly evaluate it, give a short closing statement ending with "This concludes our interview.", then call end_interview.`;
@@ -96,10 +88,8 @@ function questionGuidance(number, category, afterSilence) {
   return `Before asking, briefly evaluate the previous answer (correct, partially correct, or not correct with one short reason). Then ask question ${number} of ${TOTAL_QUESTIONS}. Category: ${category}. Ask exactly one question, then wait.`;
 }
 
-// Jaccard word overlap between two strings (0 = none, 1 = identical words).
 function wordOverlap(a, b) {
-  const toSet = (text) =>
-    new Set((text.toLowerCase().match(/[a-z0-9]+/g) || []));
+  const toSet = (text) => new Set((text.toLowerCase().match(/[a-z0-9]+/g) || []));
   const setA = toSet(a);
   const setB = toSet(b);
 
@@ -111,8 +101,6 @@ function wordOverlap(a, b) {
   return common / (setA.size + setB.size - common);
 }
 
-// One tool response. Defaults to SILENT so it never triggers an extra spoken
-// turn; pass "WHEN_IDLE" when the model should speak after the response.
 function makeToolResponse(call, payload, scheduling = "SILENT") {
   return {
     id: call.id,
@@ -122,8 +110,6 @@ function makeToolResponse(call, payload, scheduling = "SILENT") {
   };
 }
 
-// Turn a raw WebSocket close code into a short, friendly message for the UI.
-// The detailed reason is still logged to the console for debugging.
 function friendlyCloseMessage(code) {
   if (code === 1008) return "Session expired. Please reconnect.";
   if (code === 1011) return "Server error. Please reconnect.";
@@ -131,7 +117,6 @@ function friendlyCloseMessage(code) {
   return "Connection lost. Please reconnect.";
 }
 
-// Read any saved progress for this session (used for reconnect).
 function readSaved(sessionId) {
   try {
     const saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null");
@@ -154,27 +139,24 @@ function useGeminiInterview(session) {
   const sessionRef = useRef(null);
   const countRef = useRef(saved?.questionCount || 0);
   const handleRef = useRef(saved?.handle || null);
-  // Increments on every connect attempt so stale sockets can't overwrite status.
   const connectIdRef = useRef(0);
-  // Synchronous lock so a rapid double-click can't open two sockets at once.
   const isConnectingRef = useRef(false);
-  // Track when AI audio finished so we can ignore echo-tail transcripts.
   const playbackEndedAtRef = useRef(0);
-  // Counts consecutive loud mic chunks to confirm real speech (not echo).
   const loudChunksRef = useRef(0);
 
-  // Mutable flow flags that don't need to trigger re-renders.
   const flow = useRef({
     turnId: 0,
     questionOpen: false,
+    awaitingQuestionAudio: false,
     lastQuestionAnswered: false,
-    waitingForQuestionAudio: false,
     repeatRequested: false,
     silencePromptPending: false,
     silenceNudgeQuestion: null,
     endRequested: false,
     finished: false,
     silenceTimer: null,
+    audioWatchdog: null,
+    audioNudgeCount: 0,
     currentQuestionText: "",
   }).current;
 
@@ -193,7 +175,6 @@ function useGeminiInterview(session) {
     );
   }
 
-  // Load the resume from the backend.
   useEffect(() => {
     if (!session?.sessionId) return;
 
@@ -215,14 +196,16 @@ function useGeminiInterview(session) {
     };
   }, [session?.sessionId]);
 
-  // Clean shutdown when the component unmounts.
   useEffect(() => {
     return () => {
+      clearAudioWatchdog();
+      clearSilenceTimer();
       const live = sessionRef.current;
       sessionRef.current = null;
       if (live) live.close();
       closeAudio();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function clearSilenceTimer() {
@@ -232,7 +215,13 @@ function useGeminiInterview(session) {
     }
   }
 
-  // A new "turn" cancels any pending timer from the old one.
+  function clearAudioWatchdog() {
+    if (flow.audioWatchdog) {
+      clearTimeout(flow.audioWatchdog);
+      flow.audioWatchdog = null;
+    }
+  }
+
   function invalidateTurn() {
     flow.turnId += 1;
     clearSilenceTimer();
@@ -242,12 +231,11 @@ function useGeminiInterview(session) {
     if (countRef.current >= TOTAL_QUESTIONS) flow.lastQuestionAnswered = true;
   }
 
-  // Only nudge for silence when a question is actually open; unlock on transcript.
   function startSilenceTimer(turn) {
     clearSilenceTimer();
 
     if (flow.endRequested || flow.finished || flow.silencePromptPending) return;
-    if (!flow.questionOpen) return;
+    if (!flow.questionOpen || flow.awaitingQuestionAudio) return;
     if (isPlaying()) return;
 
     flow.silenceTimer = setTimeout(() => {
@@ -255,6 +243,8 @@ function useGeminiInterview(session) {
 
       const live = sessionRef.current;
       if (turn !== flow.turnId || !live) return;
+      if (flow.finished || flow.endRequested || flow.silencePromptPending) return;
+      if (!flow.questionOpen || flow.awaitingQuestionAudio || isPlaying()) return;
 
       flow.questionOpen = false;
       flow.repeatRequested = false;
@@ -277,7 +267,39 @@ function useGeminiInterview(session) {
     }, SILENCE_TIMEOUT_MS);
   }
 
-  // Called when the last queued audio chunk finishes playing.
+  function nudgeSilentQuestion(number) {
+    const live = sessionRef.current;
+    if (!live || flow.finished || flow.endRequested) return false;
+    if (!flow.awaitingQuestionAudio || countRef.current !== number) return false;
+    if (flow.audioNudgeCount >= 2) return false;
+
+    flow.audioNudgeCount += 1;
+    try {
+      live.sendRealtimeInput({
+        text:
+          "You recorded the question silently without speaking. Ask question " +
+          number +
+          " out loud now. Do not call record_question again.",
+      });
+      return true;
+    } catch (error) {
+      console.warn("Silent question nudge failed:", error);
+      return false;
+    }
+  }
+
+  function armAudioWatchdog(number) {
+    clearAudioWatchdog();
+    flow.audioWatchdog = setTimeout(() => {
+      flow.audioWatchdog = null;
+      if (!flow.awaitingQuestionAudio || countRef.current !== number) return;
+      nudgeSilentQuestion(number);
+      if (flow.awaitingQuestionAudio && !flow.finished && !flow.endRequested) {
+        armAudioWatchdog(number);
+      }
+    }, 2500);
+  }
+
   function playbackEnded() {
     playbackEndedAtRef.current = Date.now();
     setIsAiSpeaking(false);
@@ -287,13 +309,12 @@ function useGeminiInterview(session) {
     }
   }
 
-  // Wait until audio drains, then really finish.
   function scheduleFinish() {
     let attempts = 0;
 
     const check = () => {
       if (flow.finished) return;
-      const busy = isPlaying() || flow.waitingForQuestionAudio;
+      const busy = isPlaying() || flow.awaitingQuestionAudio;
       if (busy && attempts < 60) {
         attempts += 1;
         setTimeout(check, 500);
@@ -309,6 +330,7 @@ function useGeminiInterview(session) {
     if (flow.finished) return;
     flow.finished = true;
 
+    clearAudioWatchdog();
     clearSilenceTimer();
     sessionStorage.removeItem(SESSION_KEY);
 
@@ -323,8 +345,6 @@ function useGeminiInterview(session) {
     setStatus("Interview complete.");
   }
 
-  // Stream mic audio to Gemini. While AI audio plays (or just finished),
-  // send silence to block speaker echo; otherwise gate by RMS for real speech.
   function onMicChunk(chunk) {
     const live = sessionRef.current;
     if (!live || flow.finished || flow.endRequested) return;
@@ -356,7 +376,6 @@ function useGeminiInterview(session) {
     });
   }
 
-  // Handle a tool call from Gemini (record_question / end_interview).
   function handleToolCalls(calls) {
     const live = sessionRef.current;
     const responses = [];
@@ -365,6 +384,7 @@ function useGeminiInterview(session) {
       if (call.name === "end_interview") {
         if (countRef.current >= TOTAL_QUESTIONS && flow.lastQuestionAnswered) {
           flow.endRequested = true;
+          clearAudioWatchdog();
           clearSilenceTimer();
           responses.push(
             makeToolResponse(call, {
@@ -395,7 +415,6 @@ function useGeminiInterview(session) {
       const questionNumber = hasNumber ? Number(args.question_number) : NaN;
       const questionText = String(args.question_text || "").trim();
 
-      // Candidate asked to repeat: don't count a new question.
       if (flow.repeatRequested) {
         responses.push(
           makeToolResponse(
@@ -410,7 +429,6 @@ function useGeminiInterview(session) {
         continue;
       }
 
-      // A question is already open (waiting for the answer).
       if (flow.questionOpen) {
         responses.push(
           makeToolResponse(call, {
@@ -421,7 +439,6 @@ function useGeminiInterview(session) {
         continue;
       }
 
-      // The question number must advance past the current one.
       if (!Number.isNaN(questionNumber) && questionNumber <= countRef.current) {
         responses.push(
           makeToolResponse(call, {
@@ -432,7 +449,6 @@ function useGeminiInterview(session) {
         continue;
       }
 
-      // Reject a near-identical repeat of the last question.
       if (
         questionText &&
         flow.currentQuestionText &&
@@ -447,7 +463,6 @@ function useGeminiInterview(session) {
         continue;
       }
 
-      // Block going past 10 questions.
       if (countRef.current >= TOTAL_QUESTIONS) {
         responses.push(
           makeToolResponse(call, {
@@ -459,16 +474,16 @@ function useGeminiInterview(session) {
         continue;
       }
 
-      // Accept the question.
       countRef.current += 1;
       const number = countRef.current;
       const category = number <= RESUME_QUESTIONS ? "resume" : "role";
 
       flow.questionOpen = true;
-      flow.waitingForQuestionAudio = true;
+      flow.awaitingQuestionAudio = true;
       flow.lastQuestionAnswered = false;
       flow.repeatRequested = false;
       flow.silencePromptPending = false;
+      flow.audioNudgeCount = 0;
       if (questionText) flow.currentQuestionText = questionText;
       invalidateTurn();
 
@@ -477,6 +492,8 @@ function useGeminiInterview(session) {
 
       const afterSilence = flow.silenceNudgeQuestion === number;
       flow.silenceNudgeQuestion = null;
+
+      armAudioWatchdog(number);
 
       responses.push(
         makeToolResponse(
@@ -487,8 +504,6 @@ function useGeminiInterview(session) {
             category,
             guidance: questionGuidance(number, category, afterSilence),
           },
-          // Q1 is requested by a text prompt, so it needs WHEN_IDLE to speak.
-          // Later questions are asked while answering, so SILENT avoids a repeat.
           number === 1 ? "WHEN_IDLE" : "SILENT"
         )
       );
@@ -499,16 +514,13 @@ function useGeminiInterview(session) {
     }
   }
 
-  // Handle every message coming from Gemini.
   function handleMessage(message) {
-    // Save the resumption handle so we can reconnect later.
     const update = message.sessionResumptionUpdate;
     if (update?.resumable && update.newHandle) {
       handleRef.current = update.newHandle;
       persist();
     }
 
-    // A real transcript is the ONLY thing (besides the timer) that marks an answer.
     const inputText = message.serverContent?.inputTranscription?.text;
     if (inputText && inputText.trim()) {
       const sincePlaybackEnded = Date.now() - playbackEndedAtRef.current;
@@ -521,14 +533,13 @@ function useGeminiInterview(session) {
 
         if (/repeat|say (that|it) again|one more time/i.test(inputText)) {
           flow.repeatRequested = true;
-        } else if (flow.questionOpen) {
+        } else if (flow.questionOpen && !flow.awaitingQuestionAudio) {
           flow.questionOpen = false;
           markLastAnsweredIfDone();
         }
       }
     }
 
-    // The candidate interrupted: just stop our playback. VAD/transcript handle state.
     if (message.serverContent?.interrupted) {
       stopPlayback();
       playbackEndedAtRef.current = Date.now();
@@ -536,36 +547,42 @@ function useGeminiInterview(session) {
       clearSilenceTimer();
     }
 
-    // Play Gemini's audio.
+    const calls = message.toolCall?.functionCalls;
+    if (calls) handleToolCalls(calls);
+
     const parts = message.serverContent?.modelTurn?.parts;
     if (parts) {
       for (const part of parts) {
         if (part.inlineData?.data) {
+          clearAudioWatchdog();
           clearSilenceTimer();
-          flow.waitingForQuestionAudio = false;
+          flow.awaitingQuestionAudio = false;
+          flow.audioNudgeCount = 0;
           setIsAiSpeaking(true);
           playAudio(part.inlineData.data, playbackEnded);
         }
       }
     }
 
-    // AI finished speaking this turn: start watching for silence.
     if (message.serverContent?.turnComplete) {
-      flow.waitingForQuestionAudio = false;
       flow.repeatRequested = false;
-      if (!flow.endRequested && !flow.finished && !isPlaying()) {
-        startSilenceTimer(flow.turnId);
+      if (flow.awaitingQuestionAudio && !flow.finished && !flow.endRequested) {
+        clearAudioWatchdog();
+        clearSilenceTimer();
+        nudgeSilentQuestion(countRef.current);
+        if (flow.awaitingQuestionAudio && !flow.finished && !flow.endRequested) {
+          armAudioWatchdog(countRef.current);
+        }
+      } else {
+        flow.awaitingQuestionAudio = false;
+        if (!flow.endRequested && !flow.finished && !isPlaying()) {
+          startSilenceTimer(flow.turnId);
+        }
       }
     }
-
-    // Handle tool calls.
-    const calls = message.toolCall?.functionCalls;
-    if (calls) handleToolCalls(calls);
   }
 
-  // Start (or restart) the interview.
   async function start() {
-    // Synchronous lock: bail out immediately if a connect is already in flight.
     if (isConnectingRef.current) return;
     isConnectingRef.current = true;
 
@@ -580,7 +597,6 @@ function useGeminiInterview(session) {
         return;
       }
 
-      // Stop anything already running.
       const previous = sessionRef.current;
       sessionRef.current = null;
       if (previous) previous.close();
@@ -593,12 +609,16 @@ function useGeminiInterview(session) {
       flow.finished = false;
       flow.endRequested = false;
       flow.questionOpen = false;
+      flow.awaitingQuestionAudio = false;
+      flow.lastQuestionAnswered = false;
       flow.repeatRequested = false;
       flow.silencePromptPending = false;
       flow.silenceNudgeQuestion = null;
-      flow.waitingForQuestionAudio = false;
+      flow.audioNudgeCount = 0;
+      flow.currentQuestionText = "";
       playbackEndedAtRef.current = 0;
       loudChunksRef.current = 0;
+      clearAudioWatchdog();
       clearSilenceTimer();
 
       const ai = new GoogleGenAI({
@@ -610,7 +630,6 @@ function useGeminiInterview(session) {
         model: MODEL,
         config: {
           responseModalities: ["AUDIO"],
-          // Enable transcripts so a spoken answer unlocks the open question.
           inputAudioTranscription: {},
           outputAudioTranscription: {},
           speechConfig: {
@@ -618,7 +637,6 @@ function useGeminiInterview(session) {
           },
           systemInstruction: buildInstruction(session.role, resumeText),
           tools: [TOOLS],
-          // Let Gemini's native VAD drive turns; tune sensitivities.
           realtimeInputConfig: {
             automaticActivityDetection: {
               startOfSpeechSensitivity: START_OF_SPEECH_SENSITIVITY,
@@ -661,8 +679,6 @@ function useGeminiInterview(session) {
         },
       };
 
-      // Only send a resumption handle when we actually have one. An empty
-      // `sessionResumption: {}` makes the server reject the setup.
       if (handleRef.current) {
         connectArgs.config.sessionResumption = { handle: handleRef.current };
       }
@@ -672,7 +688,6 @@ function useGeminiInterview(session) {
       try {
         live = await ai.live.connect(connectArgs);
       } catch (error) {
-        // If resuming failed, start a fresh session and reset the count.
         if (!handleRef.current) {
           console.error("Connection failed:", error);
           setConnectionError(true);
