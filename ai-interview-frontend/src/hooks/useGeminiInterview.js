@@ -158,6 +158,10 @@ function useGeminiInterview(session) {
   const connectIdRef = useRef(0);
   // Synchronous lock so a rapid double-click can't open two sockets at once.
   const isConnectingRef = useRef(false);
+  // Track when AI audio finished so we can ignore echo-tail transcripts.
+  const playbackEndedAtRef = useRef(0);
+  // Counts consecutive loud mic chunks to confirm real speech (not echo).
+  const loudChunksRef = useRef(0);
 
   // Mutable flow flags that don't need to trigger re-renders.
   const flow = useRef({
@@ -244,6 +248,7 @@ function useGeminiInterview(session) {
 
     if (flow.endRequested || flow.finished || flow.silencePromptPending) return;
     if (!flow.questionOpen) return;
+    if (isPlaying()) return;
 
     flow.silenceTimer = setTimeout(() => {
       flow.silenceTimer = null;
@@ -274,9 +279,10 @@ function useGeminiInterview(session) {
 
   // Called when the last queued audio chunk finishes playing.
   function playbackEnded() {
+    playbackEndedAtRef.current = Date.now();
     setIsAiSpeaking(false);
 
-    if (!flow.endRequested && !flow.finished) {
+    if (!flow.endRequested && !flow.finished && !isPlaying()) {
       startSilenceTimer(flow.turnId);
     }
   }
@@ -317,14 +323,34 @@ function useGeminiInterview(session) {
     setStatus("Interview complete.");
   }
 
-  // Stream mic audio straight to Gemini. No muting, no RMS logic.
+  // Stream mic audio to Gemini. While AI audio plays (or just finished),
+  // send silence to block speaker echo; otherwise gate by RMS for real speech.
   function onMicChunk(chunk) {
     const live = sessionRef.current;
     if (!live || flow.finished || flow.endRequested) return;
 
+    const echoTail = Date.now() - playbackEndedAtRef.current < 600;
+    let payload = new Float32Array(chunk.length);
+
+    if (!isPlaying() && !echoTail) {
+      let sum = 0;
+      for (let i = 0; i < chunk.length; i++) sum += chunk[i] * chunk[i];
+      const rms = Math.sqrt(sum / chunk.length);
+
+      if (rms >= 0.018) {
+        loudChunksRef.current = Math.min(loudChunksRef.current + 1, 5);
+      } else {
+        loudChunksRef.current = Math.max(loudChunksRef.current - 1, 0);
+      }
+
+      if (loudChunksRef.current >= 2) payload = chunk;
+    } else {
+      loudChunksRef.current = 0;
+    }
+
     live.sendRealtimeInput({
       audio: {
-        data: floatToBase64PCM(chunk),
+        data: floatToBase64PCM(payload),
         mimeType: "audio/pcm;rate=16000",
       },
     });
@@ -485,21 +511,27 @@ function useGeminiInterview(session) {
     // A real transcript is the ONLY thing (besides the timer) that marks an answer.
     const inputText = message.serverContent?.inputTranscription?.text;
     if (inputText && inputText.trim()) {
-      clearSilenceTimer();
-      flow.silencePromptPending = false;
-      flow.silenceNudgeQuestion = null;
+      const sincePlaybackEnded = Date.now() - playbackEndedAtRef.current;
+      const echoTailWindow = isPlaying() || sincePlaybackEnded < 600;
 
-      if (/repeat|say (that|it) again|one more time/i.test(inputText)) {
-        flow.repeatRequested = true;
-      } else if (flow.questionOpen) {
-        flow.questionOpen = false;
-        markLastAnsweredIfDone();
+      if (!echoTailWindow) {
+        clearSilenceTimer();
+        flow.silencePromptPending = false;
+        flow.silenceNudgeQuestion = null;
+
+        if (/repeat|say (that|it) again|one more time/i.test(inputText)) {
+          flow.repeatRequested = true;
+        } else if (flow.questionOpen) {
+          flow.questionOpen = false;
+          markLastAnsweredIfDone();
+        }
       }
     }
 
     // The candidate interrupted: just stop our playback. VAD/transcript handle state.
     if (message.serverContent?.interrupted) {
       stopPlayback();
+      playbackEndedAtRef.current = Date.now();
       setIsAiSpeaking(false);
       clearSilenceTimer();
     }
@@ -509,6 +541,7 @@ function useGeminiInterview(session) {
     if (parts) {
       for (const part of parts) {
         if (part.inlineData?.data) {
+          clearSilenceTimer();
           flow.waitingForQuestionAudio = false;
           setIsAiSpeaking(true);
           playAudio(part.inlineData.data, playbackEnded);
@@ -564,6 +597,8 @@ function useGeminiInterview(session) {
       flow.silencePromptPending = false;
       flow.silenceNudgeQuestion = null;
       flow.waitingForQuestionAudio = false;
+      playbackEndedAtRef.current = 0;
+      loudChunksRef.current = 0;
       clearSilenceTimer();
 
       const ai = new GoogleGenAI({
