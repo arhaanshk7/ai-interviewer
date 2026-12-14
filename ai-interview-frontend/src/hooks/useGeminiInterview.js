@@ -111,13 +111,14 @@ function wordOverlap(a, b) {
   return common / (setA.size + setB.size - common);
 }
 
-// One tool response, marked SILENT so it never triggers a second spoken turn.
-function makeToolResponse(call, payload) {
+// One tool response. Defaults to SILENT so it never triggers an extra spoken
+// turn; pass "WHEN_IDLE" when the model should speak after the response.
+function makeToolResponse(call, payload, scheduling = "SILENT") {
   return {
     id: call.id,
     name: call.name,
     response: payload,
-    scheduling: "SILENT",
+    scheduling,
   };
 }
 
@@ -155,6 +156,8 @@ function useGeminiInterview(session) {
   const handleRef = useRef(saved?.handle || null);
   // Increments on every connect attempt so stale sockets can't overwrite status.
   const connectIdRef = useRef(0);
+  // Synchronous lock so a rapid double-click can't open two sockets at once.
+  const isConnectingRef = useRef(false);
 
   // Mutable flow flags that don't need to trigger re-renders.
   const flow = useRef({
@@ -369,10 +372,14 @@ function useGeminiInterview(session) {
       // Candidate asked to repeat: don't count a new question.
       if (flow.repeatRequested) {
         responses.push(
-          makeToolResponse(call, {
-            status: "repeat_requested",
-            message: "Repeat the current question exactly. Do not record a new one.",
-          })
+          makeToolResponse(
+            call,
+            {
+              status: "repeat_requested",
+              message: "Repeat the current question exactly. Do not record a new one.",
+            },
+            "WHEN_IDLE"
+          )
         );
         continue;
       }
@@ -446,12 +453,18 @@ function useGeminiInterview(session) {
       flow.silenceNudgeQuestion = null;
 
       responses.push(
-        makeToolResponse(call, {
-          status: "ok",
-          number,
-          category,
-          guidance: questionGuidance(number, category, afterSilence),
-        })
+        makeToolResponse(
+          call,
+          {
+            status: "ok",
+            number,
+            category,
+            guidance: questionGuidance(number, category, afterSilence),
+          },
+          // Q1 is requested by a text prompt, so it needs WHEN_IDLE to speak.
+          // Later questions are asked while answering, so SILENT avoids a repeat.
+          number === 1 ? "WHEN_IDLE" : "SILENT"
+        )
       );
     }
 
@@ -519,138 +532,152 @@ function useGeminiInterview(session) {
 
   // Start (or restart) the interview.
   async function start() {
-    if (!session?.sessionToken) {
-      setStatus("Session token not found.");
-      return;
-    }
-
-    if (!resumeText) {
-      setStatus("Resume not loaded yet. Please wait a moment.");
-      return;
-    }
-
-    // Stop anything already running.
-    const previous = sessionRef.current;
-    sessionRef.current = null;
-    if (previous) previous.close();
-    closeAudio();
-
-    setStatus("Connecting...");
-    setConnectionError(false);
-    const connectId = connectIdRef.current + 1;
-    connectIdRef.current = connectId;
-    flow.finished = false;
-    flow.endRequested = false;
-    flow.questionOpen = false;
-    flow.repeatRequested = false;
-    flow.silencePromptPending = false;
-    flow.silenceNudgeQuestion = null;
-    flow.waitingForQuestionAudio = false;
-    clearSilenceTimer();
-
-    const ai = new GoogleGenAI({
-      apiKey: session.sessionToken,
-      httpOptions: { apiVersion: API_VERSION },
-    });
-
-    const connectArgs = {
-      model: MODEL,
-      config: {
-        responseModalities: ["AUDIO"],
-        speechConfig: {
-          voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } },
-        },
-        systemInstruction: buildInstruction(session.role, resumeText),
-        tools: [TOOLS],
-        // Let Gemini's native VAD drive turns; tune sensitivities.
-        realtimeInputConfig: {
-          automaticActivityDetection: {
-            startOfSpeechSensitivity: START_OF_SPEECH_SENSITIVITY,
-            endOfSpeechSensitivity: END_OF_SPEECH_SENSITIVITY,
-            silenceDurationMs: SILENCE_DURATION_MS,
-          },
-        },
-      },
-      callbacks: {
-        onopen: () => {
-          if (connectId !== connectIdRef.current) return;
-          setConnectionError(false);
-          setStatus("Connected");
-        },
-        onmessage: handleMessage,
-        onerror: (event) => {
-          if (connectId !== connectIdRef.current) return;
-          console.error("Gemini live error:", event?.error || event);
-          if (!flow.finished && !flow.endRequested) {
-            setConnectionError(true);
-            setStatus("Connection error. Please reconnect.");
-          }
-        },
-        onclose: (event) => {
-          if (connectId !== connectIdRef.current) return;
-          const code = event?.code;
-          const reason = event?.reason || "";
-          console.warn("Gemini live connection closed:", code, reason);
-          if (flow.finished) return;
-          if (flow.endRequested) {
-            scheduleFinish();
-            return;
-          }
-          setConnectionError(true);
-          setStatus(friendlyCloseMessage(code));
-        },
-      },
-    };
-
-    // Only send a resumption handle when we actually have one. An empty
-    // `sessionResumption: {}` makes the server reject the setup.
-    if (handleRef.current) {
-      connectArgs.config.sessionResumption = { handle: handleRef.current };
-    }
-
-    let live;
+    // Synchronous lock: bail out immediately if a connect is already in flight.
+    if (isConnectingRef.current) return;
+    isConnectingRef.current = true;
 
     try {
-      live = await ai.live.connect(connectArgs);
-    } catch (error) {
-      // If resuming failed, start a fresh session and reset the count.
-      if (!handleRef.current) {
-        console.error("Connection failed:", error);
-        setConnectionError(true);
-        setStatus("Connection failed. Please reconnect.");
-        closeAudio();
+      if (!session?.sessionToken) {
+        setStatus("Session token not found.");
         return;
       }
 
-      console.warn("Resume failed, starting fresh:", error);
-      handleRef.current = null;
-      countRef.current = 0;
-      flow.currentQuestionText = "";
-      setQuestionCount(0);
-      persist();
-      delete connectArgs.config.sessionResumption;
+      if (!resumeText) {
+        setStatus("Resume not loaded yet. Please wait a moment.");
+        return;
+      }
 
-      live = await ai.live.connect(connectArgs);
-    }
-
-    sessionRef.current = live;
-
-    try {
-      await startMicrophone(onMicChunk);
-    } catch (error) {
-      console.error("Microphone failed:", error);
-      setStatus("Microphone permission is required.");
-      live.close();
+      // Stop anything already running.
+      const previous = sessionRef.current;
       sessionRef.current = null;
-      return;
-    }
+      if (previous) previous.close();
+      closeAudio();
 
-    const resumed = Boolean(connectArgs.config.sessionResumption?.handle);
-    live.sendRealtimeInput({
-      text: resumed
-        ? "Connection restored. Continue the interview from where you left off. Do not repeat any question already asked."
-        : "Start the interview now by asking your first interview question. You may add a brief one-sentence greeting in the same turn, but do not pause for the candidate first. Call record_question, then ask question 1.",
-    });
+      setStatus("Connecting...");
+      setConnectionError(false);
+      const connectId = connectIdRef.current + 1;
+      connectIdRef.current = connectId;
+      flow.finished = false;
+      flow.endRequested = false;
+      flow.questionOpen = false;
+      flow.repeatRequested = false;
+      flow.silencePromptPending = false;
+      flow.silenceNudgeQuestion = null;
+      flow.waitingForQuestionAudio = false;
+      clearSilenceTimer();
+
+      const ai = new GoogleGenAI({
+        apiKey: session.sessionToken,
+        httpOptions: { apiVersion: API_VERSION },
+      });
+
+      const connectArgs = {
+        model: MODEL,
+        config: {
+          responseModalities: ["AUDIO"],
+          // Enable transcripts so a spoken answer unlocks the open question.
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          speechConfig: {
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } },
+          },
+          systemInstruction: buildInstruction(session.role, resumeText),
+          tools: [TOOLS],
+          // Let Gemini's native VAD drive turns; tune sensitivities.
+          realtimeInputConfig: {
+            automaticActivityDetection: {
+              startOfSpeechSensitivity: START_OF_SPEECH_SENSITIVITY,
+              endOfSpeechSensitivity: END_OF_SPEECH_SENSITIVITY,
+              silenceDurationMs: SILENCE_DURATION_MS,
+            },
+          },
+        },
+        callbacks: {
+          onopen: () => {
+            if (connectId !== connectIdRef.current) return;
+            setConnectionError(false);
+            setStatus("Connected");
+          },
+          onmessage: (message) => {
+            if (connectId !== connectIdRef.current) return;
+            handleMessage(message);
+          },
+          onerror: (event) => {
+            if (connectId !== connectIdRef.current) return;
+            console.error("Gemini live error:", event?.error || event);
+            if (!flow.finished && !flow.endRequested) {
+              setConnectionError(true);
+              setStatus("Connection error. Please reconnect.");
+            }
+          },
+          onclose: (event) => {
+            if (connectId !== connectIdRef.current) return;
+            const code = event?.code;
+            const reason = event?.reason || "";
+            console.warn("Gemini live connection closed:", code, reason);
+            if (flow.finished) return;
+            if (flow.endRequested) {
+              scheduleFinish();
+              return;
+            }
+            setConnectionError(true);
+            setStatus(friendlyCloseMessage(code));
+          },
+        },
+      };
+
+      // Only send a resumption handle when we actually have one. An empty
+      // `sessionResumption: {}` makes the server reject the setup.
+      if (handleRef.current) {
+        connectArgs.config.sessionResumption = { handle: handleRef.current };
+      }
+
+      let live;
+
+      try {
+        live = await ai.live.connect(connectArgs);
+      } catch (error) {
+        // If resuming failed, start a fresh session and reset the count.
+        if (!handleRef.current) {
+          console.error("Connection failed:", error);
+          setConnectionError(true);
+          setStatus("Connection failed. Please reconnect.");
+          closeAudio();
+          return;
+        }
+
+        console.warn("Resume failed, starting fresh:", error);
+        handleRef.current = null;
+        countRef.current = 0;
+        flow.currentQuestionText = "";
+        setQuestionCount(0);
+        persist();
+        delete connectArgs.config.sessionResumption;
+
+        live = await ai.live.connect(connectArgs);
+      }
+
+      sessionRef.current = live;
+
+      try {
+        await startMicrophone(onMicChunk);
+      } catch (error) {
+        console.error("Microphone failed:", error);
+        setStatus("Microphone permission is required.");
+        live.close();
+        sessionRef.current = null;
+        return;
+      }
+
+      const resumed = Boolean(connectArgs.config.sessionResumption?.handle);
+      live.sendRealtimeInput({
+        text: resumed
+          ? "Connection restored. Continue the interview from where you left off. Do not repeat any question already asked."
+          : "Start the interview now by asking your first interview question. You may add a brief one-sentence greeting in the same turn, but do not pause for the candidate first. Call record_question, then ask question 1.",
+      });
+    } finally {
+      isConnectingRef.current = false;
+    }
   }
 
   return {
