@@ -101,6 +101,20 @@ function wordOverlap(a, b) {
   return common / (setA.size + setB.size - common);
 }
 
+function questionWasSpoken(transcript, questionText) {
+  if (!transcript) return false;
+  if (!questionText) return /\?/.test(transcript) && transcript.trim().length > 20;
+
+  const toTokens = (text) => (text.toLowerCase().match(/[a-z0-9]+/g) || []);
+  const qTokens = toTokens(questionText);
+  const tSet = new Set(toTokens(transcript));
+  if (!qTokens.length) return false;
+
+  let hits = 0;
+  for (const token of qTokens) if (tSet.has(token)) hits += 1;
+  return hits / qTokens.length >= 0.55;
+}
+
 function makeToolResponse(call, payload, scheduling = "SILENT") {
   return {
     id: call.id,
@@ -148,6 +162,8 @@ function useGeminiInterview(session) {
     turnId: 0,
     questionOpen: false,
     awaitingQuestionAudio: false,
+    questionAudioStarted: false,
+    questionSpoken: false,
     lastQuestionAnswered: false,
     repeatRequested: false,
     silencePromptPending: false,
@@ -158,6 +174,7 @@ function useGeminiInterview(session) {
     audioWatchdog: null,
     audioNudgeCount: 0,
     currentQuestionText: "",
+    outputTranscript: "",
   }).current;
 
   function persist() {
@@ -288,12 +305,40 @@ function useGeminiInterview(session) {
     }
   }
 
+  function nudgeIncompleteQuestion(number) {
+    const live = sessionRef.current;
+    if (!live || flow.finished || flow.endRequested) return false;
+    if (!flow.awaitingQuestionAudio || countRef.current !== number) return false;
+    if (flow.audioNudgeCount >= 2) return false;
+
+    flow.audioNudgeCount += 1;
+    const questionText = flow.currentQuestionText || `question ${number}`;
+    try {
+      live.sendRealtimeInput({
+        text:
+          "You stopped mid-way and did not finish asking the question. Ask question " +
+          number +
+          " now: " +
+          questionText +
+          " Do not evaluate the candidate, do not repeat the intro, and do not call record_question again.",
+      });
+      return true;
+    } catch (error) {
+      console.warn("Incomplete question nudge failed:", error);
+      return false;
+    }
+  }
+
   function armAudioWatchdog(number) {
     clearAudioWatchdog();
     flow.audioWatchdog = setTimeout(() => {
       flow.audioWatchdog = null;
       if (!flow.awaitingQuestionAudio || countRef.current !== number) return;
-      nudgeSilentQuestion(number);
+      if (flow.questionAudioStarted && !flow.questionSpoken) {
+        nudgeIncompleteQuestion(number);
+      } else {
+        nudgeSilentQuestion(number);
+      }
       if (flow.awaitingQuestionAudio && !flow.finished && !flow.endRequested) {
         armAudioWatchdog(number);
       }
@@ -307,6 +352,14 @@ function useGeminiInterview(session) {
     if (!flow.endRequested && !flow.finished && !isPlaying()) {
       startSilenceTimer(flow.turnId);
     }
+  }
+
+  function markQuestionSpoken() {
+    if (!flow.awaitingQuestionAudio || flow.questionSpoken) return;
+    flow.questionSpoken = true;
+    flow.awaitingQuestionAudio = false;
+    flow.audioNudgeCount = 0;
+    clearAudioWatchdog();
   }
 
   function scheduleFinish() {
@@ -480,10 +533,13 @@ function useGeminiInterview(session) {
 
       flow.questionOpen = true;
       flow.awaitingQuestionAudio = true;
+      flow.questionAudioStarted = false;
+      flow.questionSpoken = false;
       flow.lastQuestionAnswered = false;
       flow.repeatRequested = false;
       flow.silencePromptPending = false;
       flow.audioNudgeCount = 0;
+      flow.outputTranscript = "";
       if (questionText) flow.currentQuestionText = questionText;
       invalidateTurn();
 
@@ -527,16 +583,34 @@ function useGeminiInterview(session) {
       const echoTailWindow = isPlaying() || sincePlaybackEnded < 600;
 
       if (!echoTailWindow) {
-        clearSilenceTimer();
-        flow.silencePromptPending = false;
-        flow.silenceNudgeQuestion = null;
-
         if (/repeat|say (that|it) again|one more time/i.test(inputText)) {
+          clearSilenceTimer();
+          flow.silencePromptPending = false;
+          flow.silenceNudgeQuestion = null;
           flow.repeatRequested = true;
-        } else if (flow.questionOpen && !flow.awaitingQuestionAudio) {
+        } else if (
+          flow.questionOpen &&
+          !flow.awaitingQuestionAudio &&
+          flow.questionSpoken
+        ) {
+          clearSilenceTimer();
+          flow.silencePromptPending = false;
+          flow.silenceNudgeQuestion = null;
           flow.questionOpen = false;
           markLastAnsweredIfDone();
         }
+      }
+    }
+
+    const outputText = message.serverContent?.outputTranscription?.text;
+    if (outputText && outputText.trim()) {
+      flow.outputTranscript = `${flow.outputTranscript} ${outputText}`.trim();
+      if (
+        flow.awaitingQuestionAudio &&
+        flow.questionAudioStarted &&
+        questionWasSpoken(flow.outputTranscript, flow.currentQuestionText)
+      ) {
+        markQuestionSpoken();
       }
     }
 
@@ -553,11 +627,18 @@ function useGeminiInterview(session) {
     const parts = message.serverContent?.modelTurn?.parts;
     if (parts) {
       for (const part of parts) {
+        if (part.text && flow.awaitingQuestionAudio) {
+          flow.outputTranscript = `${flow.outputTranscript} ${part.text}`.trim();
+        }
         if (part.inlineData?.data) {
-          clearAudioWatchdog();
           clearSilenceTimer();
-          flow.awaitingQuestionAudio = false;
-          flow.audioNudgeCount = 0;
+          if (flow.awaitingQuestionAudio) {
+            flow.questionAudioStarted = true;
+            clearAudioWatchdog();
+            if (questionWasSpoken(flow.outputTranscript, flow.currentQuestionText)) {
+              markQuestionSpoken();
+            }
+          }
           setIsAiSpeaking(true);
           playAudio(part.inlineData.data, playbackEnded);
         }
@@ -569,15 +650,28 @@ function useGeminiInterview(session) {
       if (flow.awaitingQuestionAudio && !flow.finished && !flow.endRequested) {
         clearAudioWatchdog();
         clearSilenceTimer();
-        nudgeSilentQuestion(countRef.current);
-        if (flow.awaitingQuestionAudio && !flow.finished && !flow.endRequested) {
-          armAudioWatchdog(countRef.current);
+
+        const spoke = questionWasSpoken(flow.outputTranscript, flow.currentQuestionText);
+        const noTranscript = !flow.outputTranscript.trim();
+        if (spoke || (flow.questionAudioStarted && noTranscript)) {
+          markQuestionSpoken();
+        } else if (flow.questionAudioStarted) {
+          nudgeIncompleteQuestion(countRef.current);
+          if (flow.awaitingQuestionAudio && !flow.finished && !flow.endRequested) {
+            armAudioWatchdog(countRef.current);
+          }
+          return;
+        } else {
+          nudgeSilentQuestion(countRef.current);
+          if (flow.awaitingQuestionAudio && !flow.finished && !flow.endRequested) {
+            armAudioWatchdog(countRef.current);
+          }
+          return;
         }
-      } else {
-        flow.awaitingQuestionAudio = false;
-        if (!flow.endRequested && !flow.finished && !isPlaying()) {
-          startSilenceTimer(flow.turnId);
-        }
+      }
+
+      if (!flow.awaitingQuestionAudio && !flow.endRequested && !flow.finished && !isPlaying()) {
+        startSilenceTimer(flow.turnId);
       }
     }
   }
@@ -610,12 +704,15 @@ function useGeminiInterview(session) {
       flow.endRequested = false;
       flow.questionOpen = false;
       flow.awaitingQuestionAudio = false;
+      flow.questionAudioStarted = false;
+      flow.questionSpoken = false;
       flow.lastQuestionAnswered = false;
       flow.repeatRequested = false;
       flow.silencePromptPending = false;
       flow.silenceNudgeQuestion = null;
       flow.audioNudgeCount = 0;
       flow.currentQuestionText = "";
+      flow.outputTranscript = "";
       playbackEndedAtRef.current = 0;
       loudChunksRef.current = 0;
       clearAudioWatchdog();
