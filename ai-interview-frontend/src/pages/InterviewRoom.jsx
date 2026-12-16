@@ -31,6 +31,7 @@ function InterviewRoom() {
   const {
     status,
     resumeText,
+    questionCount,
     isAiSpeaking,
     completed,
     connectionError,
@@ -108,6 +109,8 @@ function InterviewRoom() {
       ? "bg-cyan-400/80 shadow-[0_0_8px_rgba(34,211,238,0.6)]"
       : "bg-slate-500";
 
+  const progressPercent = Math.min(100, (questionCount / 10) * 100);
+
   return (
     <div className="interview-room">
       <div className="relative z-10 mx-auto flex h-full w-full max-w-2xl flex-col items-center justify-start px-5 py-4 text-center sm:justify-center sm:py-5">
@@ -128,6 +131,22 @@ function InterviewRoom() {
 
         <div className="my-3 w-full max-w-[360px] sm:my-4 sm:max-w-[400px]">
           <JarvisCore isSpeaking={isAiSpeaking} />
+        </div>
+
+        <div className="w-full max-w-md">
+          <div className="mb-2 flex items-end justify-between text-[10px] uppercase tracking-[0.28em] text-cyan-200/55">
+            <span>Question {String(questionCount).padStart(2, "0")} / 10</span>
+            <span>
+              {completed ? "Complete" : interviewActive ? "Live" : "Ready"}
+            </span>
+          </div>
+
+          <div className="h-px w-full overflow-hidden bg-cyan-400/10">
+            <div
+              className="h-px bg-gradient-to-r from-cyan-400/60 to-cyan-200/90 transition-all duration-500"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
         </div>
 
         <button
